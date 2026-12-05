@@ -59,6 +59,7 @@
   <h1>Hitster Player</h1>
   <p>Karte scannen, Song hören, raten.</p>
   <button class="big" id="scanBtn">Karte scannen</button>
+  <button class="secondary" id="deviceBtn">Ausgabegerät: automatisch</button>
   <button class="link" id="logout">Abmelden</button>
 </section>
 
@@ -78,6 +79,7 @@
   <button id="pauseBtn">Pause</button>
   <button class="secondary" id="revealBtn">Antwort zeigen</button>
   <div id="reveal"></div>
+  <button class="secondary" id="deviceSwitch">Ausgabegerät wechseln</button>
   <button id="nextBtn">Nächste Karte scannen</button>
 </section>
 
@@ -85,6 +87,8 @@
 <section id="pick" hidden>
   <h1>Wiedergabegerät wählen</h1>
   <div id="devices"></div>
+  <button class="secondary" id="devRefresh">Liste aktualisieren</button>
+  <button class="link" id="devBack">Zurück</button>
 </section>
 
 <div id="err"></div>
@@ -105,7 +109,7 @@ const ZXING_WASM_B64 = "AGFzbQEAAAAB7gM8YAN/f38Bf2ABfwBgAn9/AGADf39/AGACf38Bf2AB
 <script>
 "use strict";
 
-const VERSION = "1.4.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
+const VERSION = "1.5.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
 const SCOPES = "user-modify-playback-state user-read-playback-state";
 const REDIRECT = location.origin + location.pathname;
 const $ = id => document.getElementById(id);
@@ -200,30 +204,95 @@ function startPlayback(id, deviceId) {
   });
 }
 
-function pickDevice(devices) {
-  return new Promise(resolve => {
-    const box = $("devices");
+/* ---- Ausgabegerät wählen / wechseln ---- */
+
+let devOnPick = null, devBack = "home", devAllowAuto = true, playOk = false;
+
+function saveDevice(d) {
+  if (d) { LS.set("device", d.id); LS.set("deviceName", d.name); }
+  else { LS.del("device"); LS.del("deviceName"); }
+  updateDeviceButtons();
+}
+
+function updateDeviceButtons() {
+  $("deviceBtn").textContent = "Ausgabegerät: " + (LS.get("deviceName") || "automatisch");
+}
+
+async function showDevices(onPick, backTo, allowAuto = true) {
+  devOnPick = onPick; devBack = backTo; devAllowAuto = allowAuto;
+  const box = $("devices");
+  box.textContent = "Lade Geräte …";
+  $("devBack").hidden = !backTo;
+  show("pick");
+  let devs = [];
+  try {
+    const r = await api("/me/player/devices");
+    if (!r.ok) throw new Error("Geräteliste nicht verfügbar (" + r.status + ").");
+    devs = (await r.json()).devices || [];
+  } catch (e) {
     box.textContent = "";
-    for (const d of devices) {
-      const b = document.createElement("button");
-      b.className = "secondary";
-      b.textContent = d.name + " (" + d.type + ")";
-      b.onclick = () => { show("playing"); resolve(d); };
-      box.appendChild(b);
-    }
-    show("pick");
+    return fail(e.message);
+  }
+  box.textContent = "";
+  if (!devs.length) {
+    const p = document.createElement("p");
+    p.textContent = "Kein Gerät gefunden. Öffne die Spotify-App (oder den Player auf dem Zielgerät), spiele kurz etwas ab und tippe auf „Liste aktualisieren“.";
+    box.appendChild(p);
+  }
+  const saved = LS.get("device");
+  for (const d of devs) {
+    const b = document.createElement("button");
+    b.className = d.id === saved ? "" : "secondary";
+    b.textContent = (d.is_active ? "● " : "") + d.name + " (" + d.type + ")" + (d.id === saved ? " ✓" : "");
+    b.onclick = () => devOnPick(d);
+    box.appendChild(b);
+  }
+  if (allowAuto) {
+    const b = document.createElement("button");
+    b.className = saved ? "secondary" : "";
+    b.textContent = "Automatisch (aktives Gerät)" + (saved ? "" : " ✓");
+    b.onclick = () => devOnPick(null);
+    box.appendChild(b);
+  }
+}
+
+function pickDevice() {      // Auswahl mitten in der Wiedergabe (kein aktives Gerät)
+  return new Promise(resolve => {
+    showDevices(d => { saveDevice(d); show("playing"); resolve(d); }, null, false);
   });
 }
 
+async function changeDevice(d, backTo) {
+  saveDevice(d);
+  if (d && currentId && playOk && backTo === "playing") {      // laufenden Song mitnehmen
+    try {
+      const r = await api("/me/player", {
+        method: "PUT",
+        body: JSON.stringify({ device_ids: [d.id], play: !paused }),
+      });
+      if (!r.ok) throw new Error("Gerätewechsel fehlgeschlagen (" + r.status + ").");
+    } catch (e) {
+      show(backTo);
+      return fail(e.message);
+    }
+  }
+  show(backTo);
+}
+
 async function playTrack(id) {
-  let r = await startPlayback(id, null);
-  if (r.status === 404) {                       // kein aktives Gerät
+  const saved = LS.get("device");
+  let r = await startPlayback(id, saved);
+  if (r.status === 404 && saved) {               // gewähltes Gerät nicht mehr erreichbar
+    saveDevice(null);
+    r = await startPlayback(id, null);
+  }
+  if (r.status === 404) {                         // kein aktives Gerät
     const dr = await api("/me/player/devices");
     const devs = dr.ok ? (await dr.json()).devices || [] : [];
     if (!devs.length) {
       throw new Error("Kein Spotify-Gerät gefunden. Öffne die Spotify-App, spiele kurz einen Song ab und scanne die Karte erneut.");
     }
-    const dev = devs.length === 1 ? devs[0] : await pickDevice(devs);
+    const dev = devs.length === 1 ? devs[0] : await pickDevice();
     r = await startPlayback(id, dev.id);
   }
   if (r.ok) return;
@@ -234,6 +303,7 @@ async function playTrack(id) {
 async function onTrack(id) {
   currentId = id;
   paused = false;
+  playOk = false;
   $("reveal").textContent = "";
   $("pauseBtn").textContent = "Pause";
   $("status").textContent = "Wird gestartet …";
@@ -241,6 +311,7 @@ async function onTrack(id) {
   show("playing");
   try {
     await playTrack(id);
+    playOk = true;
     $("status").textContent = "Läuft – wer, was, wann?";
   } catch (e) {
     $("note").classList.remove("pulse");
@@ -431,9 +502,14 @@ $("cancelScan").onclick = () => { stopScan(); show("home"); };
 $("nextBtn").onclick = startScan;
 $("pauseBtn").onclick = togglePause;
 $("revealBtn").onclick = reveal;
+$("deviceBtn").onclick = () => showDevices(d => changeDevice(d, "home"), "home");
+$("deviceSwitch").onclick = () => showDevices(d => changeDevice(d, "playing"), "playing");
+$("devRefresh").onclick = () => showDevices(devOnPick, devBack, devAllowAuto);
+$("devBack").onclick = () => show(devBack);
 
 (async function init() {
   $("ver").textContent = "v" + VERSION;
+  updateDeviceButtons();
   $("redirect").textContent = REDIRECT;
   $("cid").value = LS.get("cid") || "";
   const q = new URLSearchParams(location.search);
