@@ -322,7 +322,7 @@ async function onTrack(id) {
   try {
     await playTrack(id);
     playOk = true;
-    $("status").textContent = "Läuft – wer, was, wann?";
+    $("status").textContent = "Action – wer sing, was und wann?";
   } catch (e) {
     $("note").classList.remove("pulse");
     $("status").textContent = "";
