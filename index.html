@@ -49,6 +49,12 @@
     color: var(--muted); font-size: .8rem; max-width: 55vw; text-align: left; pointer-events: none;
   }
   #fsHint[hidden] { display: none; }
+  a.btn {
+    display: block; font-weight: 600; border-radius: 999px; padding: 0.9rem 1.6rem; width: 100%;
+    background: var(--card); color: var(--fg); text-decoration: none;
+  }
+  #noDev { display: flex; flex-direction: column; gap: .8rem; width: 100%; }
+  #noDev[hidden] { display: none; }
   #devices { display: flex; flex-direction: column; gap: .6rem; width: 100%; }
 </style>
 </head>
@@ -65,7 +71,7 @@
 
 <!-- Startbildschirm -->
 <section id="home" hidden>
-  <h1>Hipster Play</h1>
+  <h1>Hitster Player</h1>
   <p>Karte scannen, Song hören, raten.</p>
   <button class="big" id="scanBtn">Karte scannen</button>
   <button class="secondary" id="deviceBtn">Ausgabegerät: automatisch</button>
@@ -85,6 +91,15 @@
 <section id="playing" hidden>
   <div id="note" class="pulse">&#9835;</div>
   <p id="status">Wird gestartet …</p>
+  <div id="noDev" hidden>
+    <p>Spotify meldet gerade kein aktives Gerät. So klappt es:<br>
+       1. Spotify-App öffnen und irgendeinen Song kurz abspielen.<br>
+       2. Zurück zu dieser Seite wechseln – sie versucht es dann automatisch erneut.<br>
+       Es muss derselbe Spotify-Account sein wie beim Login hier. Auf dem Handy beendet das System die Spotify-App im Hintergrund oft; stabiler ist ein zweites Gerät (Lautsprecher, Computer, Tablet) als Ausgabe.</p>
+    <a class="btn" id="wakeSpotify" href="spotify:">Spotify-App öffnen</a>
+    <button id="retryBtn">Erneut versuchen</button>
+    <button class="secondary" id="devListBtn">Geräte anzeigen</button>
+  </div>
   <button id="pauseBtn">Pause</button>
   <button class="secondary" id="revealBtn">Antwort zeigen</button>
   <div id="reveal"></div>
@@ -216,7 +231,7 @@ function startPlayback(id, deviceId) {
 
 /* ---- Ausgabegerät wählen / wechseln ---- */
 
-let devOnPick = null, devBack = "home", devAllowAuto = true, playOk = false;
+let devOnPick = null, devBack = "home", devAllowAuto = true, playOk = false, needsDevice = false;
 
 function saveDevice(d) {
   if (d) { LS.set("device", d.id); LS.set("deviceName", d.name); }
@@ -287,6 +302,7 @@ async function changeDevice(d, backTo) {
     }
   }
   show(backTo);
+  if (d && currentId && !playOk && backTo === "playing") onTrack(currentId);   // Song noch nicht gestartet
 }
 
 async function playTrack(id) {
@@ -300,7 +316,9 @@ async function playTrack(id) {
     const dr = await api("/me/player/devices");
     const devs = dr.ok ? (await dr.json()).devices || [] : [];
     if (!devs.length) {
-      throw new Error("Kein Spotify-Gerät gefunden. Öffne die Spotify-App, spiele kurz einen Song ab und scanne die Karte erneut.");
+      const err = new Error("Kein Spotify-Gerät gefunden.");
+      err.noDevice = true;
+      throw err;
     }
     const dev = devs.length === 1 ? devs[0] : await pickDevice();
     r = await startPlayback(id, dev.id);
@@ -314,6 +332,8 @@ async function onTrack(id) {
   currentId = id;
   paused = false;
   playOk = false;
+  needsDevice = false;
+  $("noDev").hidden = true;
   $("reveal").textContent = "";
   $("pauseBtn").textContent = "Pause";
   $("status").textContent = "Wird gestartet …";
@@ -322,11 +342,17 @@ async function onTrack(id) {
   try {
     await playTrack(id);
     playOk = true;
-    $("status").textContent = "Action – wer sing, was und wann?";
+    $("status").textContent = "Läuft – wer, was, wann?";
   } catch (e) {
     $("note").classList.remove("pulse");
-    $("status").textContent = "";
-    fail(e.message);
+    if (e.noDevice) {
+      needsDevice = true;
+      $("status").textContent = "Kein aktives Spotify-Gerät gefunden.";
+      $("noDev").hidden = false;
+    } else {
+      $("status").textContent = "";
+      fail(e.message);
+    }
   }
 }
 
@@ -554,6 +580,11 @@ $("deviceBtn").onclick = () => showDevices(d => changeDevice(d, "home"), "home")
 $("deviceSwitch").onclick = () => showDevices(d => changeDevice(d, "playing"), "playing");
 $("devRefresh").onclick = () => showDevices(devOnPick, devBack, devAllowAuto);
 $("devBack").onclick = () => show(devBack);
+$("retryBtn").onclick = () => { if (currentId) onTrack(currentId); };
+$("devListBtn").onclick = () => showDevices(d => changeDevice(d, "playing"), "playing");
+document.addEventListener("visibilitychange", () => {      // zurück von der Spotify-App: automatisch erneut versuchen
+  if (!document.hidden && needsDevice && currentId) onTrack(currentId);
+});
 
 (async function init() {
   $("ver").textContent = "v" + VERSION;
