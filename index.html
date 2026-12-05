@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hitster Player</title>
+<style>
+  :root { color-scheme: dark; --bg:#14142b; --fg:#fff; --accent:#1db954; --muted:#9a9ab8; --card:#22224a; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 1rem; padding: 1.2rem; text-align: center;
+  }
+  h1 { margin: 0; font-size: 1.6rem; }
+  p { margin: 0; color: var(--muted); max-width: 32rem; line-height: 1.45; }
+  section { display: flex; flex-direction: column; align-items: center; gap: 1rem; width: 100%; max-width: 28rem; }
+  section[hidden] { display: none; }
+  button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 0.9rem 1.6rem;
+    background: var(--accent); color: #000; cursor: pointer; width: 100%;
+  }
+  button.secondary { background: var(--card); color: var(--fg); }
+  button.link { background: none; color: var(--muted); width: auto; padding: 0.4rem; font-weight: 400; text-decoration: underline; }
+  button.big { font-size: 1.4rem; padding: 1.4rem 1.6rem; }
+  input {
+    font: inherit; width: 100%; padding: 0.8rem 1rem; border-radius: 0.7rem; border: 1px solid #44447a;
+    background: var(--card); color: var(--fg);
+  }
+  code { background: var(--card); padding: 0.25rem 0.5rem; border-radius: 0.4rem; word-break: break-all; font-size: 0.85rem; }
+  #video { width: 100%; border-radius: 1rem; background: #000; aspect-ratio: 1 / 1; object-fit: cover; }
+  #note { font-size: 6rem; line-height: 1; }
+  #note.pulse { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.15); opacity: .7; } }
+  #reveal { font-size: 1.2rem; font-weight: 600; color: var(--fg); min-height: 3rem; }
+  #err { color: #ff8a8a; min-height: 1.2rem; }
+  #devices { display: flex; flex-direction: column; gap: .6rem; width: 100%; }
+</style>
+</head>
+<body>
+
+<!-- Einrichtung / Login -->
+<section id="setup" hidden>
+  <h1>Hitster Player</h1>
+  <p>Einmalige Einrichtung. Trage die Client&nbsp;ID deiner Spotify-App ein und registriere diese Redirect&nbsp;URI im Spotify-Dashboard:</p>
+  <code id="redirect"></code>
+  <input id="cid" placeholder="Spotify Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="login">Mit Spotify verbinden</button>
+</section>
+
+<!-- Startbildschirm -->
+<section id="home" hidden>
+  <h1>Hitster Player</h1>
+  <p>Karte scannen, Song hören, raten.</p>
+  <button class="big" id="scanBtn">Karte scannen</button>
+  <button class="link" id="logout">Abmelden</button>
+</section>
+
+<!-- Kamera -->
+<section id="scan" hidden>
+  <video id="video" playsinline muted></video>
+  <p id="scanStatus">Kamera wird gestartet …</p>
+  <input id="manual" placeholder="Oder Spotify-Link / Track-ID einfügen" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button class="secondary" id="manualBtn">Diesen Song abspielen</button>
+  <button class="secondary" id="cancelScan">Abbrechen</button>
+</section>
+
+<!-- Wiedergabe (zeigt absichtlich nichts zum Song) -->
+<section id="playing" hidden>
+  <div id="note" class="pulse">&#9835;</div>
+  <p id="status">Wird gestartet …</p>
+  <button id="pauseBtn">Pause</button>
+  <button class="secondary" id="revealBtn">Antwort zeigen</button>
+  <div id="reveal"></div>
+  <button id="nextBtn">Nächste Karte scannen</button>
+</section>
+
+<!-- Gerätewahl -->
+<section id="pick" hidden>
+  <h1>Wiedergabegerät wählen</h1>
+  <div id="devices"></div>
+</section>
+
+<div id="err"></div>
+<canvas id="canvas" hidden></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<script>
+"use strict";
+
+const SCOPES = "user-modify-playback-state user-read-playback-state";
+const REDIRECT = location.origin + location.pathname;
+const $ = id => document.getElementById(id);
+
+const LS = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+};
+
+function show(name) {
+  for (const id of ["setup", "home", "scan", "playing", "pick"]) $(id).hidden = id !== name;
+  $("err").textContent = "";
+}
+function fail(msg) { $("err").textContent = msg; }
+
+/* ---------- Spotify-Login (Authorization Code mit PKCE, kein Secret nötig) ---------- */
+
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+function randStr(n) {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return Array.from(a, x => chars[x % chars.length]).join("");
+}
+
+async function login() {
+  const cid = $("cid").value.trim();
+  if (!cid) return fail("Bitte Client ID eintragen.");
+  if (!crypto.subtle) return fail("Diese Seite braucht HTTPS (oder 127.0.0.1).");
+  LS.set("cid", cid);
+  const verifier = randStr(96), state = randStr(16);
+  LS.set("verifier", verifier);
+  LS.set("state", state);
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const p = new URLSearchParams({
+    response_type: "code", client_id: cid, scope: SCOPES, redirect_uri: REDIRECT,
+    code_challenge_method: "S256", code_challenge: challenge, state,
+  });
+  location.href = "https://accounts.spotify.com/authorize?" + p;
+}
+
+async function tokenRequest(params) {
+  const r = await fetch("https://accounts.spotify.com/api/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: LS.get("cid"), ...params }),
+  });
+  if (!r.ok) throw new Error("Anmeldung fehlgeschlagen (" + r.status + ").");
+  const d = await r.json();
+  LS.set("access", d.access_token);
+  LS.set("exp", String(Date.now() + d.expires_in * 1000 - 60000));
+  if (d.refresh_token) LS.set("refresh", d.refresh_token);
+}
+
+async function getToken() {
+  if (!LS.get("access")) throw new Error("Nicht angemeldet.");
+  if (Date.now() > Number(LS.get("exp"))) {
+    if (!LS.get("refresh")) throw new Error("Nicht angemeldet.");
+    await tokenRequest({ grant_type: "refresh_token", refresh_token: LS.get("refresh") });
+  }
+  return LS.get("access");
+}
+
+function logout() {
+  for (const k of ["access", "exp", "refresh", "verifier", "state"]) LS.del(k);
+  $("cid").value = LS.get("cid") || "";
+  show("setup");
+}
+
+async function api(path, opt = {}) {
+  const token = await getToken();
+  const r = await fetch("https://api.spotify.com/v1" + path, {
+    ...opt,
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+  });
+  if (r.status === 401) { logout(); throw new Error("Bitte neu anmelden."); }
+  return r;
+}
+
+/* ---------- Wiedergabe ---------- */
+
+let currentId = null, paused = false;
+
+function startPlayback(id, deviceId) {
+  const q = deviceId ? "?device_id=" + encodeURIComponent(deviceId) : "";
+  return api("/me/player/play" + q, {
+    method: "PUT",
+    body: JSON.stringify({ uris: ["spotify:track:" + id], position_ms: 0 }),
+  });
+}
+
+function pickDevice(devices) {
+  return new Promise(resolve => {
+    const box = $("devices");
+    box.textContent = "";
+    for (const d of devices) {
+      const b = document.createElement("button");
+      b.className = "secondary";
+      b.textContent = d.name + " (" + d.type + ")";
+      b.onclick = () => { show("playing"); resolve(d); };
+      box.appendChild(b);
+    }
+    show("pick");
+  });
+}
+
+async function playTrack(id) {
+  let r = await startPlayback(id, null);
+  if (r.status === 404) {                       // kein aktives Gerät
+    const dr = await api("/me/player/devices");
+    const devs = dr.ok ? (await dr.json()).devices || [] : [];
+    if (!devs.length) {
+      throw new Error("Kein Spotify-Gerät gefunden. Öffne die Spotify-App, spiele kurz einen Song ab und scanne die Karte erneut.");
+    }
+    const dev = devs.length === 1 ? devs[0] : await pickDevice(devs);
+    r = await startPlayback(id, dev.id);
+  }
+  if (r.ok) return;
+  if (r.status === 403) throw new Error("Spotify verweigert die Wiedergabe (Premium-Konto nötig?).");
+  throw new Error("Wiedergabe-Fehler (" + r.status + ").");
+}
+
+async function onTrack(id) {
+  currentId = id;
+  paused = false;
+  $("reveal").textContent = "";
+  $("pauseBtn").textContent = "Pause";
+  $("status").textContent = "Wird gestartet …";
+  $("note").classList.add("pulse");
+  show("playing");
+  try {
+    await playTrack(id);
+    $("status").textContent = "Läuft – wer, was, wann?";
+  } catch (e) {
+    $("note").classList.remove("pulse");
+    $("status").textContent = "";
+    fail(e.message);
+  }
+}
+
+async function togglePause() {
+  try {
+    const r = paused
+      ? await api("/me/player/play", { method: "PUT" })
+      : await api("/me/player/pause", { method: "PUT" });
+    if (!r.ok) throw new Error("Steuerung fehlgeschlagen (" + r.status + ").");
+    paused = !paused;
+    $("pauseBtn").textContent = paused ? "Weiter" : "Pause";
+    $("note").classList.toggle("pulse", !paused);
+  } catch (e) { fail(e.message); }
+}
+
+async function reveal() {
+  if (!currentId) return;
+  try {
+    const r = await api("/tracks/" + currentId);
+    if (!r.ok) throw new Error("Info nicht verfügbar (" + r.status + ").");
+    const t = await r.json();
+    const artists = (t.artists || []).map(a => a.name).join(", ");
+    const year = ((t.album && t.album.release_date) || "").slice(0, 4);
+    $("reveal").textContent = artists + " – " + t.name + (year ? " (" + year + ")" : "");
+  } catch (e) { fail(e.message); }
+}
+
+/* ---------- QR-Scanner ---------- */
+
+const video = $("video");
+const canvas = $("canvas");
+const ctx = canvas.getContext("2d", { willReadFrequently: true });
+let stream = null, scanning = false, detector = null;
+
+function parseTrackId(text) {
+  const m = /track[\/:]([A-Za-z0-9]{22})/.exec(text) || /^([A-Za-z0-9]{22})$/.exec(text.trim());
+  return m ? m[1] : null;
+}
+
+async function startScan() {
+  show("scan");
+  $("scanStatus").textContent = "Kamera wird gestartet …";
+  detector = null;
+  if ("BarcodeDetector" in window) {
+    try { detector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { detector = null; }
+  }
+  if (!detector && typeof jsQR !== "function") {
+    $("scanStatus").textContent = "";
+    return fail("QR-Bibliothek nicht geladen (Internet?). Seite neu laden oder Link unten einfügen.");
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+  } catch (e) {
+    show("home");
+    return fail("Kamera nicht verfügbar. Seite über HTTPS öffnen und Zugriff erlauben.");
+  }
+  video.srcObject = stream;
+  video.muted = true;
+  await video.play();
+  scanning = true;
+  $("scanStatus").textContent = "Suche QR-Code … Karte ruhig halten, ca. 15–25 cm Abstand.";
+  scanLoop();
+}
+
+function stopScan() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  video.srcObject = null;
+}
+
+async function grab() {
+  if (video.readyState < 2 || !video.videoWidth) return null;
+  if (detector) {
+    try {
+      const codes = await detector.detect(video);
+      if (codes.length) return codes[0].rawValue;
+    } catch (e) { /* weiter mit jsQR */ }
+  }
+  if (typeof jsQR !== "function") return null;
+  const scale = Math.min(1, 1000 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const code = jsQR(img.data, img.width, img.height, { inversionAttempts: "attemptBoth" });
+  return code ? code.data : null;
+}
+
+async function scanLoop() {
+  while (scanning) {
+    try {
+      const text = await grab();
+      if (text) {
+        const id = parseTrackId(text);
+        if (id) { stopScan(); onTrack(id); return; }
+        $("scanStatus").textContent = "QR-Code erkannt, aber kein Spotify-Titel.";
+      }
+    } catch (e) { /* nächster Frame */ }
+    await new Promise(r => setTimeout(r, 60));
+  }
+}
+
+function playManual() {
+  const id = parseTrackId($("manual").value);
+  if (!id) return fail("Kein gültiger Spotify-Titel-Link.");
+  stopScan();
+  $("manual").value = "";
+  onTrack(id);
+}
+
+/* ---------- Start ---------- */
+
+$("login").onclick = login;
+$("logout").onclick = logout;
+$("scanBtn").onclick = startScan;
+$("manualBtn").onclick = playManual;
+$("cancelScan").onclick = () => { stopScan(); show("home"); };
+$("nextBtn").onclick = startScan;
+$("pauseBtn").onclick = togglePause;
+$("revealBtn").onclick = reveal;
+
+(async function init() {
+  $("redirect").textContent = REDIRECT;
+  $("cid").value = LS.get("cid") || "";
+  const q = new URLSearchParams(location.search);
+  if (q.get("error")) {
+    show("setup");
+    fail("Spotify-Login abgebrochen: " + q.get("error"));
+    history.replaceState(null, "", REDIRECT);
+    return;
+  }
+  if (q.get("code")) {
+    try {
+      if (q.get("state") !== LS.get("state")) throw new Error("Ungültiger Login-Status. Bitte erneut versuchen.");
+      await tokenRequest({
+        grant_type: "authorization_code", code: q.get("code"),
+        redirect_uri: REDIRECT, code_verifier: LS.get("verifier"),
+      });
+    } catch (e) {
+      history.replaceState(null, "", REDIRECT);
+      show("setup");
+      return fail(e.message);
+    }
+    history.replaceState(null, "", REDIRECT);
+  }
+  show(LS.get("access") ? "home" : "setup");
+})();
+</script>
+</body>
+</html>
