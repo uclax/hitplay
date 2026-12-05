@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#14142b">
 <title>Hitster Player</title>
 <style>
   :root { color-scheme: dark; --bg:#14142b; --fg:#fff; --accent:#1db954; --muted:#9a9ab8; --card:#22224a; }
@@ -40,6 +44,11 @@
     color: var(--fg); font-size: .85rem; font-weight: 600; opacity: .85;
     background: var(--card); padding: .2rem .6rem; border-radius: 999px; pointer-events: none;
   }
+  #fsHint {
+    position: fixed; left: .8rem; bottom: calc(.6rem + env(safe-area-inset-bottom, 0px));
+    color: var(--muted); font-size: .8rem; max-width: 55vw; text-align: left; pointer-events: none;
+  }
+  #fsHint[hidden] { display: none; }
   #devices { display: flex; flex-direction: column; gap: .6rem; width: 100%; }
 </style>
 </head>
@@ -92,6 +101,7 @@
 </section>
 
 <div id="err"></div>
+<div id="fsHint" hidden></div>
 <div id="ver"></div>
 <canvas id="canvas" hidden></canvas>
 
@@ -109,7 +119,7 @@ const ZXING_WASM_B64 = "AGFzbQEAAAAB7gM8YAN/f38Bf2ABfwBgAn9/AGADf39/AGACf38Bf2AB
 <script>
 "use strict";
 
-const VERSION = "1.5.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
+const VERSION = "1.6.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
 const SCOPES = "user-modify-playback-state user-read-playback-state";
 const REDIRECT = location.origin + location.pathname;
 const $ = id => document.getElementById(id);
@@ -492,6 +502,44 @@ function playManual() {
   onTrack(id);
 }
 
+
+/* ---------- Vollbild per Tippen auf den Bildschirm ---------- */
+
+const fsRoot = document.documentElement;
+const fsRequest = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen;
+const inFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+
+function updateFsHint() {
+  const h = $("fsHint");
+  if (inFullscreen() || (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone) {
+    h.hidden = true;
+    return;
+  }
+  h.textContent = fsRequest
+    ? "Tippen auf den Bildschirm = Vollbild"
+    : "Vollbild: Teilen ▸ „Zum Home-Bildschirm“, dann von dort öffnen";
+  h.hidden = false;
+}
+
+function toggleFullscreen() {
+  if (!fsRequest) return;
+  try {
+    if (inFullscreen()) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else {
+      const p = fsRequest.call(fsRoot);
+      if (p && p.catch) p.catch(() => {});
+    }
+  } catch (e) { /* nicht kritisch */ }
+}
+
+document.addEventListener("click", e => {
+  if (e.target.closest("button, input, a, code")) return;   // Bedienelemente nicht abfangen
+  toggleFullscreen();
+});
+document.addEventListener("fullscreenchange", updateFsHint);
+document.addEventListener("webkitfullscreenchange", updateFsHint);
+
 /* ---------- Start ---------- */
 
 $("login").onclick = login;
@@ -509,6 +557,7 @@ $("devBack").onclick = () => show(devBack);
 
 (async function init() {
   $("ver").textContent = "v" + VERSION;
+  updateFsHint();
   updateDeviceButtons();
   $("redirect").textContent = REDIRECT;
   $("cid").value = LS.get("cid") || "";
