@@ -15,7 +15,7 @@
     margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--fg);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 1rem; padding: 1.2rem; text-align: center;
+    gap: 1rem; padding: 1.2rem 1.2rem 5.5rem; text-align: center;
   }
   h1 { margin: 0; font-size: 1.6rem; }
   p { margin: 0; color: var(--muted); max-width: 32rem; line-height: 1.45; }
@@ -39,15 +39,6 @@
   @keyframes pulse { 50% { transform: scale(1.15); opacity: .7; } }
   #reveal { font-size: 1.2rem; font-weight: 600; color: var(--fg); min-height: 3rem; }
   #err { color: #ff8a8a; min-height: 1.2rem; }
-  #ver {
-    position: fixed; right: .8rem; bottom: calc(.6rem + env(safe-area-inset-bottom, 0px));
-    color: var(--fg); font-size: .85rem; font-weight: 600; opacity: .85;
-    background: var(--card); padding: .2rem .6rem; border-radius: 999px; pointer-events: none;
-  }
-  #fsHint {
-    position: fixed; left: .8rem; bottom: calc(.6rem + env(safe-area-inset-bottom, 0px));
-    color: var(--muted); font-size: .8rem; max-width: 55vw; text-align: left; pointer-events: none;
-  }
   #fsHint[hidden] { display: none; }
   a.btn {
     display: block; font-weight: 600; border-radius: 999px; padding: 0.9rem 1.6rem; width: 100%;
@@ -55,6 +46,18 @@
   }
   #noDev { display: flex; flex-direction: column; gap: .8rem; width: 100%; }
   #noDev[hidden] { display: none; }
+  #foot {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    padding: .4rem .8rem calc(.5rem + env(safe-area-inset-bottom, 0px));
+    display: flex; flex-direction: column; align-items: center; gap: .35rem; pointer-events: none;
+  }
+  #credit { color: var(--muted); font-size: .8rem; letter-spacing: .02em; }
+  #footRow { width: 100%; display: flex; justify-content: space-between; align-items: flex-end; gap: .6rem; }
+  #fsHint { color: var(--muted); font-size: .75rem; text-align: left; max-width: 70%; }
+  #ver {
+    margin-left: auto; color: var(--fg); font-size: .85rem; font-weight: 600; opacity: .85;
+    background: var(--card); padding: .2rem .6rem; border-radius: 999px;
+  }
   #devices { display: flex; flex-direction: column; gap: .6rem; width: 100%; }
 </style>
 </head>
@@ -116,8 +119,10 @@
 </section>
 
 <div id="err"></div>
-<div id="fsHint" hidden></div>
-<div id="ver"></div>
+<footer id="foot">
+  <div id="credit">made by ucla</div>
+  <div id="footRow"><span id="fsHint" hidden></span><span id="ver"></span></div>
+</footer>
 <canvas id="canvas" hidden></canvas>
 
 <script>
@@ -134,7 +139,7 @@ const ZXING_WASM_B64 = "AGFzbQEAAAAB7gM8YAN/f38Bf2ABfwBgAn9/AGADf39/AGACf38Bf2AB
 <script>
 "use strict";
 
-const VERSION = "1.7.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
+const VERSION = "1.8.0";   // bei jeder Änderung erhöhen, passend zum Git-Tag
 const SCOPES = "user-modify-playback-state user-read-playback-state";
 const REDIRECT = location.origin + location.pathname;
 const $ = id => document.getElementById(id);
